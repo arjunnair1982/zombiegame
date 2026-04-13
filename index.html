@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Nuclear Harvest</title>
+    <!-- Using Tailwind for layout and styling utility -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Base styles for the game container */
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #0f172a;
+            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+            touch-action: none;
+            user-select: none;
+        }
+
+        canvas {
+            display: block;
+            image-rendering: auto;
+        }
+
+        /* UI Overlays */
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            pointer-events: none;
+            color: #ecfdf5;
+        }
+
+        .stat-box {
+            background: rgba(15, 23, 42, 0.8);
+            padding: 12px 24px;
+            border-radius: 16px;
+            border: 1px solid rgba(16, 185, 129, 0.3);
+            margin-bottom: 12px;
+            backdrop-filter: blur(8px);
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+        }
+
+        /* Game Over Screen */
+        #game-over {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(15, 23, 42, 0.98);
+            padding: 3rem;
+            border-radius: 2rem;
+            border: 2px solid #10b981;
+            text-align: center;
+            display: none;
+            color: white;
+            z-index: 100;
+            box-shadow: 0 0 50px rgba(16, 185, 129, 0.2);
+        }
+
+        .btn-restart {
+            pointer-events: auto;
+            background: #10b981;
+            color: #064e3b;
+            font-weight: 800;
+            padding: 1rem 2rem;
+            border-radius: 0.75rem;
+            cursor: pointer;
+            border: none;
+            transition: all 0.2s ease;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+
+        .btn-restart:hover {
+            background: #34d399;
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(16, 185, 129, 0.4);
+        }
+    </style>
+</head>
+<body>
+
+    <!-- HUD (Heads-Up Display) -->
+    <div id="ui-layer">
+        <div class="stat-box">
+            <div class="text-[10px] uppercase tracking-[0.2em] text-emerald-500 font-bold mb-1">Nuclear Apples</div>
+            <div id="apple-count" class="text-4xl font-black tabular-nums">0 / 200</div>
+        </div>
+        <div class="stat-box">
+            <div class="text-[10px] uppercase tracking-[0.2em] text-red-500 font-bold mb-1">Zombies Purged</div>
+            <div id="zombie-count" class="text-4xl font-black tabular-nums">0 / 10</div>
+        </div>
+        <div class="px-2 py-1 bg-black/40 rounded text-[11px] font-medium text-emerald-400/80 inline-block">
+            SPACE / CLICK TO BLAST (Costs 1 Apple)
+        </div>
+    </div>
+
+    <!-- Win/Loss Modal -->
+    <div id="game-over">
+        <h1 id="win-status" class="text-6xl font-black mb-2 text-emerald-400">WINNER!</h1>
+        <p id="win-reason" class="text-slate-400 text-lg mb-8"></p>
+        <button class="btn-restart" onclick="resetGame()">Play Again</button>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        /** @type {HTMLCanvasElement} */
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // UI References
+        const appleEl = document.getElementById('apple-count');
+        const zombieEl = document.getElementById('zombie-count');
+        const gameOverEl = document.getElementById('game-over');
+        const winStatusEl = document.getElementById('win-status');
+        const winReasonEl = document.getElementById('win-reason');
+
+        // Game State
+        let width, height;
+        let apples = 0;
+        let kills = 0;
+        let gameActive = true;
+        let particles = [];
+        
+        const player = {
+            x: 0,
+            y: 0,
+            radius: 18,
+            speed: 6,
+            targetX: 0,
+            targetY: 0,
+            color: '#10b981'
+        };
+
+        const entities = {
+            apples: [],
+            zombies: [],
+            blasts: []
+        };
+
+        const keys = {};
+
+        // Setup & Event Listeners
+        function init() {
+            resize();
+            window.addEventListener('resize', resize);
+            
+            // Controls
+            window.addEventListener('keydown', e => {
+                keys[e.code] = true;
+                if (e.code === 'Space') fireBlast();
+            });
+            window.addEventListener('keyup', e => keys[e.code] = false);
+            
+            window.addEventListener('mousemove', e => {
+                player.targetX = e.clientX;
+                player.targetY = e.clientY;
+            });
+            
+            window.addEventListener('mousedown', fireBlast);
+            
+            // Touch support
+            window.addEventListener('touchstart', e => {
+                const touch = e.touches[0];
+                player.targetX = touch.clientX;
+                player.targetY = touch.clientY;
+                fireBlast();
+            }, { passive: false });
+            
+            window.addEventListener('touchmove', e => {
+                const touch = e.touches[0];
+                player.targetX = touch.clientX;
+                player.targetY = touch.clientY;
+                e.preventDefault();
+            }, { passive: false });
+
+            requestAnimationFrame(loop);
+        }
+
+        function resize() {
+            width = window.innerWidth;
+            height = window.innerHeight;
+            canvas.width = width;
+            canvas.height = height;
+            
+            // Center player on start
+            if (player.x === 0) {
+                player.x = width / 2;
+                player.y = height / 2;
+                player.targetX = player.x;
+                player.targetY = player.y;
+            }
+        }
+
+        // Action Logic
+        function fireBlast() {
+            if (!gameActive || apples <= 0) return;
+            
+            apples--;
+            updateUI();
+            
+            entities.blasts.push({
+                x: player.x,
+                y: player.y,
+                r: 10,
+                maxR: 180,
+                opacity: 1
+            });
+            
+            createParticles(player.x, player.y, '#4ade80', 15);
+        }
+
+        function createParticles(x, y, color, count) {
+            for (let i = 0; i < count; i++) {
+                particles.push({
+                    x, y,
+                    vx: (Math.random() - 0.5) * 12,
+                    vy: (Math.random() - 0.5) * 12,
+                    life: 1,
+                    size: Math.random() * 4 + 2,
+                    color
+                });
+            }
+        }
+
+        // Spawning Logic
+        function spawnApple() {
+            if (entities.apples.length < 20) {
+                entities.apples.push({
+                    x: Math.random() * (width - 40) + 20,
+                    y: Math.random() * (height - 40) + 20,
+                    pulse: Math.random() * Math.PI
+                });
+            }
+        }
+
+        function spawnZombie() {
+            if (entities.zombies.length < 10) {
+                const side = Math.floor(Math.random() * 4);
+                let x, y;
+                const buffer = 50;
+                
+                if (side === 0) { x = -buffer; y = Math.random() * height; } // Left
+                else if (side === 1) { x = width + buffer; y = Math.random() * height; } // Right
+                else if (side === 2) { x = Math.random() * width; y = -buffer; } // Top
+                else { x = Math.random() * width; y = height + buffer; } // Bottom
+                
+                entities.zombies.push({ 
+                    x, y, 
+                    speed: 1.2 + Math.random() * 1.8 
+                });
+            }
+        }
+
+        function updateUI() {
+            appleEl.innerText = `${apples} / 200`;
+            zombieEl.innerText = `${kills} / 10`;
+            
+            if (apples >= 200) endGame("HARVEST COMPLETE", "You collected 200 Nuclear Apples!");
+            if (kills >= 10) endGame("ZOMBIES PURGED", "You defeated 10 Nuclear Zombies!");
+        }
+
+        function endGame(title, reason) {
+            gameActive = false;
+            winStatusEl.innerText = title;
+            winReasonEl.innerText = reason;
+            gameOverEl.style.display = 'block';
+        }
+
+        function resetGame() {
+            apples = 0;
+            kills = 0;
+            entities.apples = [];
+            entities.zombies = [];
+            entities.blasts = [];
+            particles = [];
+            gameActive = true;
+            gameOverEl.style.display = 'none';
+            player.x = width / 2;
+            player.y = height / 2;
+            player.targetX = player.x;
+            player.targetY = player.y;
+            updateUI();
+        }
+
+        // Game Loop Update
+        function update() {
+            if (!gameActive) return;
+
+            // 1. Handle Movement
+            let moveX = 0;
+            let moveY = 0;
+            
+            if (keys['ArrowUp'] || keys['KeyW']) moveY -= 1;
+            if (keys['ArrowDown'] || keys['KeyS']) moveY += 1;
+            if (keys['ArrowLeft'] || keys['KeyA']) moveX -= 1;
+            if (keys['ArrowRight'] || keys['KeyD']) moveX += 1;
+
+            if (moveX !== 0 || moveY !== 0) {
+                // Keyboard movement
+                const length = Math.sqrt(moveX * moveX + moveY * moveY);
+                player.x += (moveX / length) * player.speed;
+                player.y += (moveY / length) * player.speed;
+                // Update target so mouse interaction doesn't "snap" back instantly
+                player.targetX = player.x;
+                player.targetY = player.y;
+            } else {
+                // Mouse/Touch movement
+                const dx = player.targetX - player.x;
+                const dy = player.targetY - player.y;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+                if (dist > 5) {
+                    player.x += (dx / dist) * player.speed;
+                    player.y += (dy / dist) * player.speed;
+                }
+            }
+
+            // Boundary checks
+            player.x = Math.max(player.radius, Math.min(width - player.radius, player.x));
+            player.y = Math.max(player.radius, Math.min(height - player.radius, player.y));
+
+            // 2. Process Apples
+            for (let i = entities.apples.length - 1; i >= 0; i--) {
+                const a = entities.apples[i];
+                a.pulse += 0.05;
+                const dist = Math.hypot(player.x - a.x, player.y - a.y);
+                if (dist < player.radius + 15) {
+                    apples++;
+                    updateUI();
+                    createParticles(a.x, a.y, '#f87171', 8);
+                    entities.apples.splice(i, 1);
+                }
+            }
+
+            // 3. Process Zombies
+            for (let i = entities.zombies.length - 1; i >= 0; i--) {
+                const z = entities.zombies[i];
+                const dx = player.x - z.x;
+                const dy = player.y - z.y;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+                
+                z.x += (dx / dist) * z.speed;
+                z.y += (dy / dist) * z.speed;
+
+                // Player damage
+                if (dist < player.radius + 12) {
+                    apples = Math.max(0, Math.floor(apples * 0.8) - 2);
+                    updateUI();
+                    createParticles(player.x, player.y, '#ef4444', 20);
+                    entities.zombies.splice(i, 1);
+                }
+            }
+
+            // 4. Process Blasts
+            for (let i = entities.blasts.length - 1; i >= 0; i--) {
+                const b = entities.blasts[i];
+                b.r += 12;
+                b.opacity -= 0.04;
+                
+                if (b.opacity <= 0) {
+                    entities.blasts.splice(i, 1);
+                    continue;
+                }
+
+                // Check zombie hits
+                for (let j = entities.zombies.length - 1; j >= 0; j--) {
+                    const z = entities.zombies[j];
+                    const hitDist = Math.hypot(b.x - z.x, b.y - z.y);
+                    if (hitDist < b.r + 10) {
+                        kills++;
+                        updateUI();
+                        createParticles(z.x, z.y, '#991b1b', 15);
+                        entities.zombies.splice(j, 1);
+                    }
+                }
+            }
+
+            // 5. Particles
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
+                p.x += p.vx;
+                p.y += p.vy;
+                p.life -= 0.02;
+                if (p.life <= 0) particles.splice(i, 1);
+            }
+
+            // Spawners
+            if (Math.random() < 0.06) spawnApple();
+            if (Math.random() < 0.03) spawnZombie();
+        }
+
+        // Draw Everything
+        function draw() {
+            // Background
+            ctx.fillStyle = '#0f172a';
+            ctx.fillRect(0, 0, width, height);
+
+            // Subtle Grid
+            ctx.strokeStyle = 'rgba(30, 41, 59, 0.5)';
+            ctx.lineWidth = 1;
+            const step = 60;
+            for(let x=0; x<width; x+=step) { ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,height); ctx.stroke(); }
+            for(let y=0; y<height; y+=step) { ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(width,y); ctx.stroke(); }
+
+            // Draw Apples
+            entities.apples.forEach(a => {
+                const s = 12 + Math.sin(a.pulse) * 4;
+                // Outer glow
+                const grad = ctx.createRadialGradient(a.x, a.y, 0, a.x, a.y, s * 2);
+                grad.addColorStop(0, 'rgba(239, 68, 68, 0.4)');
+                grad.addColorStop(1, 'rgba(239, 68, 68, 0)');
+                ctx.fillStyle = grad;
+                ctx.beginPath();
+                ctx.arc(a.x, a.y, s * 2, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Core
+                ctx.fillStyle = '#ef4444';
+                ctx.beginPath();
+                ctx.arc(a.x, a.y, s, 0, Math.PI * 2);
+                ctx.fill();
+                
+                // Nuclear highlight
+                ctx.fillStyle = '#4ade80';
+                ctx.beginPath();
+                ctx.arc(a.x, a.y - s/4, s/3, 0, Math.PI * 2);
+                ctx.fill();
+            });
+
+            // Draw Zombies
+            entities.zombies.forEach(z => {
+                ctx.fillStyle = '#334155';
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = 'rgba(0,0,0,0.5)';
+                ctx.roundRect ? ctx.beginPath() || ctx.roundRect(z.x - 15, z.y - 15, 30, 30, 6) || ctx.fill() : ctx.fillRect(z.x-15, z.y-15, 30, 30);
+                ctx.shadowBlur = 0;
+                
+                // Eyes
+                ctx.fillStyle = '#ef4444';
+                ctx.beginPath();
+                ctx.arc(z.x - 6, z.y - 4, 3, 0, Math.PI * 2);
+                ctx.arc(z.x + 6, z.y - 4, 3, 0, Math.PI * 2);
+                ctx.fill();
+            });
+
+            // Draw Blasts
+            entities.blasts.forEach(b => {
+                ctx.beginPath();
+                ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+                ctx.strokeStyle = `rgba(16, 185, 129, ${b.opacity})`;
+                ctx.lineWidth = 6;
+                ctx.stroke();
+                
+                ctx.fillStyle = `rgba(16, 185, 129, ${b.opacity * 0.2})`;
+                ctx.fill();
+            });
+
+            // Draw Particles
+            particles.forEach(p => {
+                ctx.globalAlpha = p.life;
+                ctx.fillStyle = p.color;
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+                ctx.fill();
+            });
+            ctx.globalAlpha = 1;
+
+            // Draw Player
+            ctx.shadowBlur = 25;
+            ctx.shadowColor = '#10b981';
+            ctx.fillStyle = player.color;
+            ctx.beginPath();
+            ctx.arc(player.x, player.y, player.radius, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.shadowBlur = 0;
+
+            // Face
+            ctx.fillStyle = 'white';
+            ctx.beginPath();
+            ctx.arc(player.x - 6, player.y - 3, 4, 0, Math.PI * 2);
+            ctx.arc(player.x + 6, player.y - 3, 4, 0, Math.PI * 2);
+            ctx.fill();
+            
+            ctx.fillStyle = '#064e3b';
+            ctx.beginPath();
+            ctx.arc(player.x - 6, player.y - 3, 2, 0, Math.PI * 2);
+            ctx.arc(player.x + 6, player.y - 3, 2, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        function loop() {
+            update();
+            draw();
+            requestAnimationFrame(loop);
+        }
+
+        // Boot
+        window.onload = init;
+    </script>
+</body>
+</html>
